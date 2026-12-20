@@ -16,24 +16,71 @@ concurrency:
 jobs:
   post:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
+    env:
+      # Each channel publishes only if its repository variable is exactly "true".
+      PUBLISH: ${{ vars.PUBLISH }}
+      PUBLISH_INSTAGRAM: ${{ vars.PUBLISH_INSTAGRAM }}
     steps:
       - uses: actions/checkout@v4
-      - name: Prepare and publish
+
+      - name: Telegram
+        id: telegram
+        continue-on-error: true
         shell: pwsh
-        run: ./social.ps1
+        run: ./social.ps1 -Mode telegram
         env:
-          # Publishes only if the repository variable PUBLISH is exactly "true".
-          PUBLISH: ${{ vars.PUBLISH }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHANNEL: ${{ secrets.TELEGRAM_CHANNEL }}
-      - name: Remember what was posted
-        if: always()
+
+      - name: Instagram cards
+        id: igprepare
+        continue-on-error: true
+        shell: pwsh
+        run: ./social.ps1 -Mode ig-prepare
+
+      - name: Draw images
+        id: draw
+        continue-on-error: true
+        if: hashFiles('out/ig/*.svg') != ''
         run: |
-          [ -f state.tsv ] || exit 0
-          git add state.tsv
-          git diff --cached --quiet && exit 0
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit -m "Update posted state"
-          git push
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq librsvg2-bin imagemagick fonts-dejavu-core > /dev/null
+          for f in out/ig/*.svg; do
+            rsvg-convert -w 1080 -h 1350 "$f" | convert png:- -quality 92 "${f%.svg}.jpg"
+          done
+          if [ "$PUBLISH_INSTAGRAM" = "true" ]; then mkdir -p img && cp out/ig/*.jpg img/; fi
+
+      - name: Keep test images for review
+        if: hashFiles('out/ig/*.jpg') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: instagram-images
+          path: out/ig/
+          retention-days: 7
+
+      - name: Save state and images
+        id: save
+        if: always()
+        run: bash save.sh "Update posted state"
+
+      - name: Instagram
+        id: instagram
+        continue-on-error: true
+        if: steps.draw.outcome != 'failure'
+        shell: pwsh
+        run: ./social.ps1 -Mode ig-publish
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IMAGE_BASE: https://raw.githubusercontent.com/${{ github.repository }}/${{ steps.save.outputs.sha }}/img/
+
+      - name: Save Instagram state
+        if: always()
+        run: bash save.sh "Update Instagram state"
+
+      - name: Report errors
+        if: steps.telegram.outcome == 'failure' || steps.igprepare.outcome == 'failure' || steps.draw.outcome == 'failure' || steps.instagram.outcome == 'failure'
+        run: |
+          echo "One of the steps failed. Open it above to see the message."
+          exit 1
