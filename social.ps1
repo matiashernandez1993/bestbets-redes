@@ -188,7 +188,7 @@ function Publish-FreePick($State, $HomeHtml) {
         (ConvertTo-Safe $p.League)
         ("$Clock " + $p.Kickoff.ToString('ddd d MMM, HH:mm', $Inv) + ' UTC'), ''
         $line, ''
-        "<a href=""$Site$($p.Path)?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=free_pick"">Full match analysis</a>", ''
+        "<a href=""$Site/?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=free_pick"">More picks at bestbets.pro</a>", ''
         $Footer
     ) -join "`n"
     Publish-Message "Free pick$($p.Note)" $text @(New-Row 'pick' $p.Path)
@@ -236,7 +236,7 @@ function Publish-Results($State, [bool]$FirstRun) {
         $w = @($part | Where-Object Result -eq 'Won').Count; $l = @($part | Where-Object Result -eq 'Lost').Count
         $sum = ($part | Measure-Object Units -Sum).Sum
         $text = @("$Chart <b>RESULTS</b>", '', ($lines -join "`n`n"), '', "<b>$w won, $l lost | $(Format-Signed $sum)u</b>",
-            "<a href=""$Site/history?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=results"">Full track record, losses included</a>", '', $Footer) -join "`n"
+            "<a href=""$Site/?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=results"">Full track record at bestbets.pro</a>", '', $Footer) -join "`n"
         Publish-Message 'Results' $text @($part | ForEach-Object { & $rowOf $_ })
     }
 }
@@ -249,7 +249,7 @@ function Publish-Weekly($HomeHtml) {
     if (-not $s) { return }
     $text = @("$Chart <b>WEEKLY RECAP</b>", '', "Settled in the last 7 days: $($s.Won) won, $($s.Lost) lost", "Units: <b>$(Format-Signed $s.Units)u</b>", '',
         "All time: $($s.Picks) picks, $($s.WinRate) hit rate, $($s.Roi) ROI",
-        "<a href=""$Site/history?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=weekly"">See every pick</a>", '',
+        "<a href=""$Site/?lang=en&amp;utm_source=telegram&amp;utm_medium=social&amp;utm_campaign=weekly"">See every pick at bestbets.pro</a>", '',
         'Past results do not guarantee future results.', $Footer) -join "`n"
     Publish-Message 'Weekly recap' $text @(New-Row 'weekly' $Today)
 }
