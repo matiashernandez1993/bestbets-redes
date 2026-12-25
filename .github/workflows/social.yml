@@ -1,10 +1,13 @@
 name: Social posts
 
 on:
-  schedule: # UTC
-    - cron: '17 8 * * *'
-    - cron: '17 12 * * *'
-    - cron: '17 22 * * *'
+  # UTC. GitHub starts these 4 to 7 hours late, so there are several; repeated runs never post twice.
+  schedule:
+    - cron: '47 2 * * *'
+    - cron: '47 5 * * *'
+    - cron: '47 9 * * *'
+    - cron: '47 13 * * *'
+    - cron: '47 20 * * *'
   workflow_dispatch:
 
 permissions:
@@ -27,6 +30,7 @@ jobs:
       - name: Telegram
         id: telegram
         continue-on-error: true
+        timeout-minutes: 8 # below the job limit, so a slow site ends in an error email and not in a silent cancel
         shell: pwsh
         run: ./social.ps1 -Mode telegram
         env:
@@ -36,6 +40,7 @@ jobs:
       - name: Instagram cards
         id: igprepare
         continue-on-error: true
+        timeout-minutes: 3
         shell: pwsh
         run: ./social.ps1 -Mode ig-prepare
 

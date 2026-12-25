@@ -20,6 +20,7 @@ $Graph     = 'https://graph.facebook.com'
 $StateFile = Join-Path $PSScriptRoot 'state.tsv'
 $IgDir     = Join-Path $PSScriptRoot 'out/ig'
 $LookbackDays = 10          # how long a pick may stay pending before we stop checking it
+$MaxFailuresInARow = 3      # unreadable match pages in a row that mean the site is down
 $MinMinutesBeforeKickoff = 20
 $Now   = if ($env:FAKE_NOW) { [DateTimeOffset]::Parse($env:FAKE_NOW, [Globalization.CultureInfo]::InvariantCulture) } else { [DateTimeOffset]::UtcNow }
 $Today = $Now.ToString('yyyy-MM-dd')
@@ -28,6 +29,8 @@ $Tab   = [string][char]9
 
 $Http = New-Object System.Net.Http.HttpClient
 $Http.Timeout = [TimeSpan]::FromSeconds(40)
+$SiteHttp = New-Object System.Net.Http.HttpClient   # short limit: a slow site must not use up the whole run
+$SiteHttp.Timeout = [TimeSpan]::FromSeconds(20)
 
 function Get-Emoji([int]$Code) { [char]::ConvertFromUtf32($Code) }
 $Ball = Get-Emoji 0x26BD; $Chart = Get-Emoji 0x1F4CA; $Target = Get-Emoji 0x1F3AF; $Clock = Get-Emoji 0x1F552
@@ -37,7 +40,7 @@ $Dot = [string][char]0x00B7; $Dash = [string][char]0x2013
 function Get-Text([string]$Url) {
     for ($i = 1; $i -le 3; $i++) {
         try {
-            $bytes = $Http.GetByteArrayAsync($Url).GetAwaiter().GetResult()
+            $bytes = $SiteHttp.GetByteArrayAsync($Url).GetAwaiter().GetResult()
             return [Text.Encoding]::UTF8.GetString($bytes)
         } catch {
             if ($i -eq 3) { throw "Could not read $Url" }
@@ -83,6 +86,15 @@ function Add-State([object[]]$Rows) {
 
 function New-Row($Kind, $Key, $Units = '', $Result = '') {
     [pscustomobject]@{ Kind = $Kind; Date = $Today; Key = $Key; Units = $Units; Result = $Result }
+}
+
+# The site may list one match under two dates, so matches are compared by their id: /partido/<date>/<id>/<name>
+function Get-MatchKey([string]$Key) { $Key -replace '^/partido/\d{4}-\d{2}-\d{2}/(\d+)/[^|]*', '$1' }
+
+# True when this match was already posted on an earlier day.
+function Test-Repeated($State, [string]$Kind, [string]$Path) {
+    $id = Get-MatchKey $Path
+    [bool]($State | Where-Object { $_.Kind -eq $Kind -and (Get-MatchKey $_.Key) -eq $id })
 }
 
 function Test-Posted($State, [string]$Kind) { [bool]($State | Where-Object { $_.Kind -eq $Kind -and $_.Date -eq $Today }) }
@@ -180,6 +192,7 @@ function Publish-FreePick($State, $HomeHtml) {
     if ($Live -and (Test-Posted $State 'pick')) { Write-Host 'Pick: already posted today.'; return }
     $p = Get-FreePick $HomeHtml
     if (-not $p) { return }
+    if ($Live -and (Test-Repeated $State 'pick' $p.Path)) { Write-Host 'Pick: this match was already posted.'; return }
     $line = "$Target <b>" + (ConvertTo-Safe $p.Pick) + '</b>'
     if ($p.Odds) { $line += " @ $($p.Odds)" }
     $text = @(
@@ -195,28 +208,42 @@ function Publish-FreePick($State, $HomeHtml) {
 }
 
 function Publish-Results($State, [bool]$FirstRun) {
-    $seen = @{}
-    $State | Where-Object { $_.Kind -eq 'result' } | ForEach-Object { $seen[$_.Key] = $true }
+    $seen = @{}; $done = @{}
+    $State | Where-Object { $_.Kind -eq 'result' } | ForEach-Object {
+        $key = Get-MatchKey $_.Key
+        $seen[$key] = $true; $done[$key.Split('|')[0]] = $true
+    }
+    $yesterday = $Now.AddDays(-1).ToString('yyyy-MM-dd')
     $from = $Now.AddDays(-$LookbackDays).ToString('yyyy-MM-dd')
     $xml = Get-Text "$Site/sitemap-matches.xml"
     $paths = [regex]::Matches($xml, '<loc>https://bestbets\.pro(/partido/(\d{4}-\d{2}-\d{2})/[^<?]+)</loc>') |
         Where-Object { $_.Groups[2].Value -ge $from -and $_.Groups[2].Value -le $Today } |
         ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
 
-    $items = @()
+    # Matches played before yesterday with a recorded result are finished: not read again, to spare the database.
+    $paths = @($paths | Where-Object { $_.Split('/')[2] -ge $yesterday -or -not $done[(Get-MatchKey $_)] })
+    Write-Host "Results: checking $($paths.Count) matches."
+
+    $items = @(); $failures = 0; $down = $false
     foreach ($path in $paths) {
-        try { $data = (Get-Page $path).Data } catch { Write-Host "Results: could not read $path, next run will retry."; continue }
+        try { $data = (Get-Page $path).Data; $failures = 0 } catch {
+            Write-Host "Results: could not read $path, next run will retry."
+            if (++$failures -ge $MaxFailuresInARow) { $down = $true; break }
+            continue
+        }
         if ($data.status -ne 200) { continue }
         $name = ConvertFrom-Html ([regex]::Match($data.html, '<h1>(.*?)</h1>').Groups[1].Value)
         foreach ($s in (Get-Settlements $data.html)) {
-            $key = "$path|$($s.Pick)"
-            if ($seen[$key]) { continue }
+            $key = "$path|$($s.Pick)"; $id = Get-MatchKey $key
+            if ($seen[$id]) { continue }
             $units = switch ($s.Result) { 'Won' { $s.OddsValue - 1 } 'Lost' { -1.0 } 'Void' { 0.0 } default { $null } }
             if ($null -eq $units) { continue }
-            $seen[$key] = $true
+            $seen[$id] = $true
             $items += [pscustomobject]@{ Path = $path; Match = $name; Pick = ConvertTo-English $s.Pick; Odds = $s.Odds; Units = [double]$units; Result = $s.Result; Key = $key }
         }
     }
+    # Before posting or recording anything: a half-read first run would mark the rest as new later.
+    if ($down) { throw "The site is not answering: $MaxFailuresInARow match pages in a row could not be read." }
     if (-not $items) { Write-Host 'Results: nothing new.'; return }
 
     $rowOf = { param($i) New-Row 'result' $i.Key $i.Units.ToString('0.00', $Inv) $i.Result }
@@ -338,6 +365,7 @@ function Invoke-IgPrepare {
     $homeHtml = (Get-Page '/').Data.html
     if (-not ($Live -and (Test-Posted $state 'igpick'))) {
         $p = Get-FreePick $homeHtml
+        if ($p -and $Live -and (Test-Repeated $state 'igpick' $p.Path)) { Write-Host 'Instagram pick: this match was already posted.'; $p = $null }
         if ($p) {
             $odds = if ($p.Odds) { " @ $($p.Odds)" } else { '' }
             $caption = @(
