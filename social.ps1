@@ -121,7 +121,7 @@ function Get-Settlements([string]$Html) {
 
 # The free pick shown on the home page, or $null. Says why when there is none to post.
 function Get-FreePick([string]$HomeHtml) {
-    $m = [regex]::Match($HomeHtml, "free pick</h2><p><a href=""https://bestbets\.pro(/partido/[^""?]+)[^""]*"">(.*?)</a>(.*?)</p><p>Pick: (.*?)</p>")
+    $m = [regex]::Match($HomeHtml, "free pick</h2><p><a href=""https://bestbets\.pro(/partido/[^""?]+)[^""]*"">(.*?)</a>(.*?)</p><p>Pick: (.*?)</p>(?:<p>Odds: ([\d.]+)</p>)?")
     if (-not $m.Success) { Write-Host 'Pick: the site shows no free pick right now.'; return $null }
     $path = $m.Groups[1].Value
     $page = Get-Page $path
@@ -136,11 +136,10 @@ function Get-FreePick([string]$HomeHtml) {
         $note = ' (sample: match already started, it would NOT be posted)'
     }
     $pick = ConvertTo-English (ConvertFrom-Html $m.Groups[4].Value)
-    $odds = Get-Settlements $page.Data.html | Where-Object { (ConvertTo-English $_.Pick) -eq $pick } | Select-Object -First 1
     [pscustomobject]@{
         Path = $path; Match = ConvertFrom-Html $m.Groups[2].Value
         League = (ConvertFrom-Html $m.Groups[3].Value) -replace '^[^\w]+', ''
-        Kickoff = $kickoff; Pick = $pick; Odds = $(if ($odds) { $odds.Odds } else { '' }); Note = $note
+        Kickoff = $kickoff; Pick = $pick; Odds = $m.Groups[5].Value; Note = $note
     }
 }
 
