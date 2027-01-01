@@ -20,7 +20,6 @@ $Graph     = 'https://graph.facebook.com'
 $StateFile = Join-Path $PSScriptRoot 'state.tsv'
 $IgDir     = Join-Path $PSScriptRoot 'out/ig'
 $LookbackDays = 10          # how long a pick may stay pending before we stop checking it
-$MaxFailuresInARow = 3      # unreadable match pages in a row that mean the site is down
 $MinMinutesBeforeKickoff = 20
 $Now   = if ($env:FAKE_NOW) { [DateTimeOffset]::Parse($env:FAKE_NOW, [Globalization.CultureInfo]::InvariantCulture) } else { [DateTimeOffset]::UtcNow }
 $Today = $Now.ToString('yyyy-MM-dd')
@@ -64,7 +63,7 @@ function ConvertTo-English([string]$Pick) {
     $p = $p -replace '\bgoles\b', 'Goals' -replace '\bgoals\b', 'Goals'
     $p = $p -replace '^Ambos (equipos )?no marcan', 'Both teams to score: No' -replace '^Ambos (equipos )?marcan', 'Both teams to score'
     $p = $p -replace '^Empate$', 'Draw'
-    $p = $p -replace '^Gana (.+)$', '$1 to win' -replace '^(.+) win$', '$1 to win'
+    $p = $p -replace '^Gana (.+)$', '$1 to win' -replace '^(.+)(?<! to) win$', '$1 to win'
     $p = $p -replace '\bH.ndicap\b', 'Handicap'
     $p
 }
@@ -207,43 +206,43 @@ function Publish-FreePick($State, $HomeHtml) {
     Publish-Message "Free pick$($p.Note)" $text @(New-Row 'pick' $p.Path)
 }
 
+# "Fulham vs Arsenal" -> "fulham-arsenal", the same form the site uses in match addresses.
+function Get-Slug([string]$Match) {
+    $plain = -join ($Match.Replace([string][char]0x0131, 'i').Normalize([Text.NormalizationForm]::FormD).ToCharArray() |
+        Where-Object { [Globalization.CharUnicodeInfo]::GetUnicodeCategory($_) -ne 'NonSpacingMark' })
+    (($plain.ToLowerInvariant() -replace '\s+vs\s+', '-') -replace '[^a-z0-9]+', '-').Trim('-')
+}
+
+# Reads the site's history page: it is always current and holds only official picks.
+# The sitemap is not used because the site rebuilds it only when it is published again.
 function Publish-Results($State, [bool]$FirstRun) {
-    $seen = @{}; $done = @{}
+    # Recorded results by match and pick, with their dates: the site may move a match by a day or two.
+    $seen = @{}
     $State | Where-Object { $_.Kind -eq 'result' } | ForEach-Object {
-        $key = Get-MatchKey $_.Key
-        $seen[$key] = $true; $done[$key.Split('|')[0]] = $true
+        $k = [regex]::Match($_.Key, '^/partido/(\d{4}-\d{2}-\d{2})/(?:\d+/)?([^|]+)\|(.+)$')
+        if ($k.Success) { $seen["$($k.Groups[2].Value)|$($k.Groups[3].Value)"] += @([datetime]$k.Groups[1].Value) }
     }
-    $yesterday = $Now.AddDays(-1).ToString('yyyy-MM-dd')
     $from = $Now.AddDays(-$LookbackDays).ToString('yyyy-MM-dd')
-    $xml = Get-Text "$Site/sitemap-matches.xml"
-    $paths = [regex]::Matches($xml, '<loc>https://bestbets\.pro(/partido/(\d{4}-\d{2}-\d{2})/[^<?]+)</loc>') |
-        Where-Object { $_.Groups[2].Value -ge $from -and $_.Groups[2].Value -le $Today } |
-        ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
+    $html = (Get-Page '/history').Data.html
+    $rows = [regex]::Matches($html, '<tr><td>(\d{4}-\d{2}-\d{2}) \S (.*?)</td>(<td>.*?</td><td>.*?</td><td>.*?</td>)</tr>')
+    if ($rows.Count -eq 0) { throw 'The history page shows no picks: the site is failing or its format changed.' }
+    Write-Host "Results: read $($rows.Count) picks from the history page."
 
-    # Matches played before yesterday with a recorded result are finished: not read again, to spare the database.
-    $paths = @($paths | Where-Object { $_.Split('/')[2] -ge $yesterday -or -not $done[(Get-MatchKey $_)] })
-    Write-Host "Results: checking $($paths.Count) matches."
-
-    $items = @(); $failures = 0; $down = $false
-    foreach ($path in $paths) {
-        try { $data = (Get-Page $path).Data; $failures = 0 } catch {
-            Write-Host "Results: could not read $path, next run will retry."
-            if (++$failures -ge $MaxFailuresInARow) { $down = $true; break }
-            continue
-        }
-        if ($data.status -ne 200) { continue }
-        $name = ConvertFrom-Html ([regex]::Match($data.html, '<h1>(.*?)</h1>').Groups[1].Value)
-        foreach ($s in (Get-Settlements $data.html)) {
-            $key = "$path|$($s.Pick)"; $id = Get-MatchKey $key
-            if ($seen[$id]) { continue }
+    $items = @()
+    for ($n = $rows.Count - 1; $n -ge 0; $n--) {
+        $g = $rows[$n].Groups
+        $date = $g[1].Value
+        if ($date -lt $from) { continue }
+        $name = ((ConvertFrom-Html $g[2].Value) -split " $Dot ")[0]
+        foreach ($s in (Get-Settlements "<tr><td></td>$($g[3].Value)</tr>")) {
             $units = switch ($s.Result) { 'Won' { $s.OddsValue - 1 } 'Lost' { -1.0 } 'Void' { 0.0 } default { $null } }
             if ($null -eq $units) { continue }
-            $seen[$id] = $true
-            $items += [pscustomobject]@{ Path = $path; Match = $name; Pick = ConvertTo-English $s.Pick; Odds = $s.Odds; Units = [double]$units; Result = $s.Result; Key = $key }
+            $slug = Get-Slug $name; $id = "$slug|$($s.Pick)"; $day = [datetime]$date
+            if ($seen[$id] | Where-Object { [Math]::Abs(($_ - $day).TotalDays) -le 4 }) { continue }
+            $seen[$id] += @($day)
+            $items += [pscustomobject]@{ Match = $name; Pick = ConvertTo-English $s.Pick; Odds = $s.Odds; Units = [double]$units; Result = $s.Result; Key = "/partido/$date/$slug|$($s.Pick)" }
         }
     }
-    # Before posting or recording anything: a half-read first run would mark the rest as new later.
-    if ($down) { throw "The site is not answering: $MaxFailuresInARow match pages in a row could not be read." }
     if (-not $items) { Write-Host 'Results: nothing new.'; return }
 
     $rowOf = { param($i) New-Row 'result' $i.Key $i.Units.ToString('0.00', $Inv) $i.Result }
