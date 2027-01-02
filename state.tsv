@@ -49,3 +49,4 @@ result	2027-01-01	/partido/2026-12-30/fulham-arsenal|Más de 2.5 goles	0.80	Won
 result	2027-01-01	/partido/2026-12-30/newcastle-nottingham-forest|Más de 2.5 goles	0.80	Won
 pick	2027-01-02	/partido/2027-01-02/1550255/torino-venezia		
 igpick	2027-01-02	/partido/2027-01-02/1550255/torino-venezia	18115841957576459	
+result	2027-01-02	/partido/2027-01-01/leeds-everton|Menos de 2.5 goles	-1.00	Lost
